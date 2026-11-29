@@ -9,7 +9,10 @@ CAMS European air quality forecasts (model ensemble, start 00 UTC, 0–96 h; ran
 - `https://theneddy.github.io/RMWpowietrze/indeks.json` — start przebiegu, liczba godzin, czas utworzenia, lista kafli;
 - `https://theneddy.github.io/RMWpowietrze/kafle/<szer>_<dł>.json` — np. `51_17` (dolny lewy róg w pełnych stopniach):
   `start` (UTC), `godz` (przesunięcia w h), `lat`/`lon` punktów, `pm10`/`pm25` — µg/m³ na godzinę, liczby
-  całkowite, −1 = brak.
+  całkowite, −1 = brak. Od RMW 7.236 opcjonalnie `pop` = {`start`, `godz`, `pm10`, `pm25`} — godziny poprzedniego
+  przebiegu leżące ZA końcem bieżącego (rano przebieg ma 0–48 h, wczorajszy sięga 96 h), dla tych samych punktów;
+  doklejane z opublikowanych kafli (`gh-pages`) przed publikacją. Starszy odbiorca ją ignoruje.
+  Test bez sieci i bibliotek: `python3 -B skrypty/test_poprzednie.py`.
 
 Odczytuje je pośrednik pogody `RMWpogoda` (repozytorium RMW). Workflow „Test CAMS” (ręczny) został jako narzędzie
 diagnostyczne. Kontekst i decyzje: RMW, `docs/analiza-2026-11-26-prognoza-powietrza.md`.
