@@ -9,6 +9,9 @@ Format kafla `kafle/<szer>_<dł>.json` (szer/dł = dolny lewy róg w pełnych st
   {"v":1, "start":"2026-11-27T00:00:00Z", "godz":[0..48], "lat":[...], "lon":[...],
    "pm10":[[..godziny..] na punkt], "pm25":[[..]]}  — µg/m³ jako liczby całkowite, -1 = brak wartości.
 Godzina k = start + k h (UTC). Punkty: środki oczek siatki 0,1°.
+Od RMW 7.236 kafel może mieć sekcję "pop" (poprzedni przebieg): {"start", "godz" (h od pop.start), "pm10", "pm25"}
+dla tych samych punktów — godziny poprzedniego przebiegu leżące ZA końcem bieżącego (rano 0–48 h, a wczorajszy
+przebieg sięga 96 h). Odbiorca sprzed 7.236 jej nie czyta; nowy pokazuje te dni jako „z wcześniejszej prognozy”.
 
 Klucz: sekret ADS_KEY (nie jest wypisywany). Dane: Copernicus, licencja CC BY 4.0.
 """
@@ -26,6 +29,8 @@ ZBIOR = "cams-europe-air-quality-forecasts"
 OBSZAR = [55.0, 14.0, 49.0, 24.2]           # północ, zachód, południe, wschód
 GODZINY = [str(h) for h in range(0, 97)]    # 0–96 h (rano przychodzi tylko 0–48 — w indeksie „godzin” = 49 albo 97)
 WYJ = "publikacja"
+POPRZ = "poprzednia"                        # opublikowane dotąd kafle (workflow wypakowuje tu gh-pages) — RMW 7.236
+POP_MAX_H = 36                              # przebieg starszy o więcej niż 36 h od bieżącego — nie doklejamy
 ATRYBUCJA = "Generated using Copernicus Atmosphere Monitoring Service information {rok}. Neither the European Commission nor ECMWF is responsible for any use that may be made of the information it contains."
 
 
@@ -115,6 +120,49 @@ def kafle(ds, data):
     return wyn
 
 
+def _czas(s):
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def dolacz_poprzednie(wyn, katalog=POPRZ):
+    """RMW 7.236: rano przebieg ma 0–48 h, po południu 0–96 h — rano dalsze dni znikały z prognozy w apce.
+    Do każdego kafla dokleja sekcję "pop": godziny poprzedniego przebiegu (z opublikowanego kafla) leżące ZA końcem
+    bieżącego. Źródło: główny przebieg poprzedniego kafla, gdy jest starszy od bieżącego; przy ponownym przebiegu
+    z tym samym startem — jego sekcja "pop" (żeby kolejne uruchomienie tego samego dnia jej nie zgubiło). Starszy niż
+    POP_MAX_H, nowszy, inna siatka punktów, zły format, brak pliku — kafel bez "pop" (jak przed 7.236). → liczba kafli z "pop".
+    """
+    ile = 0
+    for nazwa, kf in wyn.items():
+        sciezka = os.path.join(katalog, "kafle", nazwa + ".json")
+        if not os.path.isfile(sciezka):
+            continue
+        try:
+            with open(sciezka, encoding="utf-8") as f:
+                st = json.load(f)
+            nowy, stary = _czas(kf["start"]), _czas(st["start"])
+            if st.get("v") != 1 or stary > nowy:
+                continue
+            zr = st if stary < nowy else st.get("pop")
+            if not zr:
+                continue
+            zs = _czas(zr["start"])
+            if not (zs < nowy and (nowy - zs).total_seconds() <= POP_MAX_H * 3600):
+                continue
+            n = len(kf["lat"])
+            if st["lat"] != kf["lat"] or st["lon"] != kf["lon"] or len(zr["pm10"]) != n or len(zr["pm25"]) != n:
+                continue
+            koniec = nowy + dt.timedelta(hours=max(kf["godz"]))
+            idx = [j for j, h in enumerate(zr["godz"]) if zs + dt.timedelta(hours=h) > koniec]
+            if not idx:
+                continue
+            kf["pop"] = {"start": zr["start"], "godz": [zr["godz"][j] for j in idx],
+                         "pm10": [[r[j] for j in idx] for r in zr["pm10"]], "pm25": [[r[j] for j in idx] for r in zr["pm25"]]}
+            ile += 1
+        except Exception as e:  # noqa: BLE001 — poprzedni kafel to dodatek; błąd nie może zatrzymać publikacji
+            log("Poprzedni kafel", nazwa, "pominięty:", repr(e)[:200])
+    return ile
+
+
 def zapisz(wyn, data):
     if os.path.isdir(WYJ):
         shutil.rmtree(WYJ)
@@ -129,6 +177,9 @@ def zapisz(wyn, data):
     indeks = {"v": 1, "start": data + "T00:00:00Z", "godzin": len(next(iter(wyn.values()))["godz"]), "utworzono": teraz,
               "zrodlo": "CAMS European air quality forecasts, model ensemble", "licencja": "CC BY 4.0",
               "atrybucja": ATRYBUCJA.format(rok=data[:4]), "kafle": sorted(wyn.keys())}
+    pop = [kf["pop"] for kf in wyn.values() if "pop" in kf]
+    if pop:  # RMW 7.236: informacyjnie (strażnik RMWpogoda czyta tylko start i godzin)
+        indeks["pop"] = {"start": pop[0]["start"], "kafli": len(pop), "godzin": len(pop[0]["godz"])}
     with open(os.path.join(WYJ, "indeks.json"), "w", encoding="utf-8") as f:
         json.dump(indeks, f, ensure_ascii=False, separators=(",", ":"))
     with open(os.path.join(WYJ, ".nojekyll"), "w") as f:
@@ -137,13 +188,14 @@ def zapisz(wyn, data):
         f.write("<!doctype html><meta charset=utf-8><title>RMWpowietrze</title><p>Prognoza PM10/PM2.5 dla Polski "
                 "(dane dla aplikacji Run My Way): <a href=indeks.json>indeks.json</a>.</p><p>" + indeks["atrybucja"] + "</p>")
     log("Kafli:", len(wyn), "· rozmiar kafla min/maks:", min(rozm), "/", max(rozm), "B · start", indeks["start"],
-        "· godzin", indeks["godzin"])
+        "· godzin", indeks["godzin"], "· z poprzedniego przebiegu:", indeks.get("pop", "brak"))
 
 
 def main():
     data, plik = pobierz()
     ds = otworz(plik)
     wyn = kafle(ds, data)
+    dolacz_poprzednie(wyn)
     zapisz(wyn, data)
 
 

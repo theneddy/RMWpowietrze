@@ -4,6 +4,8 @@
 # i 13:35 UTC (komplet 0–96 h).
 # Publikacja = jeden nadpisywany commit na gh-pages (repo nie rośnie). Błąd = stare kafle zostają; RMWpogoda
 # nie pokazuje godzin, które już minęły.
+# RMW 7.236: rano przebieg ma 0–48 h — kafel dostaje sekcję "pop" z godzinami poprzedniego przebiegu za końcem
+# bieżącego (z opublikowanych kafli), żeby dalsze dni nie znikały na pół dnia.
 # Podtrzymanie (27.11): GitHub wyłącza harmonogram w publicznym repo po 60 dniach bez aktywności. Każdy przebieg
 # woła API „enable workflow” (przesuwa początek 60 dni), a raz w miesiącu commituje datę do PODTRZYMANIE.txt
 # na gałęzi domyślnej (commit = aktywność repo wg dokumentacji GitHuba).
@@ -33,6 +35,17 @@ jobs:
           python-version: "3.12"
       - name: Biblioteki
         run: pip install "cdsapi>=0.7.4" xarray netCDF4 numpy
+      - name: Poprzednie kafle (RMW 7.236)
+        # Opublikowane dotąd kafle → poprzednia/; skrypt dokleja z nich dni, których nowy (poranny, 48 h) przebieg nie ma.
+        # Brak gh-pages albo błąd = kafle bez sekcji "pop" (jak przed 7.236) — krok nie zatrzymuje publikacji.
+        continue-on-error: true
+        run: |
+          mkdir -p poprzednia
+          if git fetch -q --depth=1 origin gh-pages; then
+            git archive FETCH_HEAD | tar -x -C poprzednia && echo "poprzednie kafle: $(ls poprzednia/kafle 2>/dev/null | wc -l)"
+          else
+            echo "brak gałęzi gh-pages — bez poprzednich kafli"
+          fi
       - name: Pobranie i kafle
         env:
           ADS_KEY: ${{ secrets.ADS_KEY }}
